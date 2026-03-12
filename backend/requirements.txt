@@ -1,0 +1,16 @@
+fastapi
+uvicorn[standard]
+pydantic
+pydantic-settings
+python-dotenv
+httpx
+motor
+pymongo
+langdetect
+requests
+langchain
+langchain-community
+langchain-google-genai
+duckduckgo-search
+beautifulsoup4
+# gunicorn
