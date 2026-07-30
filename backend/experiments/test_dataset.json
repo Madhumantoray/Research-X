@@ -1,0 +1,49 @@
+[
+  {"id": 1, "query": "deep learning image classification", "domain": "CS/AI"},
+  {"id": 2, "query": "transformer architecture natural language processing", "domain": "CS/AI"},
+  {"id": 3, "query": "reinforcement learning robotics", "domain": "CS/AI"},
+  {"id": 4, "query": "federated learning privacy", "domain": "CS/AI"},
+  {"id": 5, "query": "graph neural networks knowledge graphs", "domain": "CS/AI"},
+
+  {"id": 6, "query": "CRISPR gene editing cancer treatment", "domain": "Medicine"},
+  {"id": 7, "query": "mRNA vaccine immunology COVID", "domain": "Medicine"},
+  {"id": 8, "query": "antibiotic resistance mechanisms bacteria", "domain": "Medicine"},
+  {"id": 9, "query": "Alzheimer disease neurodegeneration biomarkers", "domain": "Medicine"},
+  {"id": 10, "query": "stem cell therapy regenerative medicine", "domain": "Medicine"},
+
+  {"id": 11, "query": "quantum entanglement quantum computing", "domain": "Physics"},
+  {"id": 12, "query": "dark matter detection experiments", "domain": "Physics"},
+  {"id": 13, "query": "superconductivity high temperature materials", "domain": "Physics"},
+  {"id": 14, "query": "gravitational waves LIGO detection", "domain": "Physics"},
+  {"id": 15, "query": "nuclear fusion energy reactor", "domain": "Physics"},
+
+  {"id": 16, "query": "climate change CO2 emissions mitigation", "domain": "Environmental"},
+  {"id": 17, "query": "solar panel efficiency photovoltaic", "domain": "Environmental"},
+  {"id": 18, "query": "ocean acidification coral reef biodiversity", "domain": "Environmental"},
+  {"id": 19, "query": "microplastics pollution marine ecosystem", "domain": "Environmental"},
+  {"id": 20, "query": "carbon capture storage technology", "domain": "Environmental"},
+
+  {"id": 21, "query": "cryptocurrency blockchain decentralized finance", "domain": "Economics"},
+  {"id": 22, "query": "income inequality wealth distribution", "domain": "Economics"},
+  {"id": 23, "query": "monetary policy inflation central bank", "domain": "Economics"},
+  {"id": 24, "query": "supply chain disruption global trade", "domain": "Economics"},
+  {"id": 25, "query": "labor market automation job displacement", "domain": "Economics"},
+
+  {"id": 26, "query": "social media mental health adolescents", "domain": "Sociology"},
+  {"id": 27, "query": "migration urbanization developing countries", "domain": "Sociology"},
+  {"id": 28, "query": "racial bias criminal justice system", "domain": "Sociology"},
+  {"id": 29, "query": "gender pay gap workplace discrimination", "domain": "Sociology"},
+  {"id": 30, "query": "education inequality access digital divide", "domain": "Sociology"},
+
+  {"id": 31, "query": "5G network latency wireless communication", "domain": "Engineering"},
+  {"id": 32, "query": "autonomous vehicles LiDAR perception", "domain": "Engineering"},
+  {"id": 33, "query": "structural engineering earthquake resistance", "domain": "Engineering"},
+  {"id": 34, "query": "battery energy storage lithium ion", "domain": "Engineering"},
+  {"id": 35, "query": "3D printing additive manufacturing aerospace", "domain": "Engineering"},
+
+  {"id": 36, "query": "CRISPR plant genome editing agriculture", "domain": "Biology"},
+  {"id": 37, "query": "gut microbiome human health disease", "domain": "Biology"},
+  {"id": 38, "query": "protein folding AlphaFold structure prediction", "domain": "Biology"},
+  {"id": 39, "query": "epigenetics DNA methylation gene expression", "domain": "Biology"},
+  {"id": 40, "query": "synthetic biology metabolic engineering", "domain": "Biology"}
+]

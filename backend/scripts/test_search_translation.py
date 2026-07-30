@@ -56,7 +56,10 @@ async def run_test():
     search_module.search_papers = mock_search_papers
 
     req = SearchRequest(query="nuclear energy", preferred_language="en", limit=3, offset=0)
-    resp = await search_papers_endpoint(req)
+    from fastapi import Request
+    scope = {"type": "http", "method": "POST", "client": ("127.0.0.1", 8000)}
+    dummy_request = Request(scope)
+    resp = await search_papers_endpoint(req, http_request=dummy_request)
 
     # Resp is a Pydantic model; get a dict representation (support pydantic v1 and v2)
     if hasattr(resp, "model_dump"):

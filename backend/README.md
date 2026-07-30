@@ -70,11 +70,13 @@ uvicorn app.main:app --reload
 
 The API will be available at `http://localhost:8000`
 
-## API Endpoints
-
 - `GET /health` - Health check
-- `GET /api/search/papers` - Search papers by query
-- `POST /api/search/papers` - Search papers with request body
+- `POST /api/search/` - Global multilingual search with HMDR ranking
+- `GET /api/search/suggestions` - Search suggestions
+- `GET /api/search/trending` - Trending search topics
+- `POST /api/insights/analyze` - NLP insights on papers
+- `POST /api/insights/cluster` - Cluster papers into topics
+- `POST /api/insights/embeddings` - Generate embeddings
 
 ## Documentation
 

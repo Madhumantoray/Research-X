@@ -31,6 +31,11 @@ class Settings(BaseSettings):
     # NLP settings
     TRANSLATION_SERVICE: str = "google"  # or "huggingface"
     DEFAULT_LANGUAGE: str = "en"
+
+    # Debug / ML Transparency
+    DEBUG_RANKING: bool = os.getenv("DEBUG_RANKING", "True") == "True"
+    """When True, exposes semantic_score, diversity_score, confidence, and reason
+    fields in API responses. Set to False in strict production to hide internals."""
     
     class Config:
         env_file = ".env"

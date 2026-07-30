@@ -13,4 +13,20 @@ langchain-community
 langchain-google-genai
 duckduckgo-search
 beautifulsoup4
-# gunicorn
+gunicorn
+
+# ML / AI Core
+sentence-transformers
+scikit-learn
+numpy
+
+# Caching & Resilience
+redis
+fakeredis
+tenacity
+
+# Rate Limiting
+slowapi
+
+# Experiment graphing (local scripts only)
+matplotlib
