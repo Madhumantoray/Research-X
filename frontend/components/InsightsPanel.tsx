@@ -2,13 +2,15 @@ import React from 'react';
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer } from 'recharts';
 import { Lightbulb, TrendingUp, AlertTriangle, Globe, BarChart2 } from 'lucide-react';
 
+export interface InsightsData {
+    top_languages: string[];
+    underrepresented_languages: string[];
+    dominant_topics: string[];
+    insight_summary: string;
+}
+
 interface InsightsProps {
-    data: {
-        top_languages: string[];
-        underrepresented_languages: string[];
-        dominant_topics: string[];
-        insight_summary: string;
-    };
+    data: InsightsData;
     languageStats: { name: string; value: number }[];
 }
 
@@ -132,10 +134,13 @@ export default function InsightsPanel({ data, languageStats }: InsightsProps) {
                                 ))}
                             </Pie>
                             <Tooltip
-                                formatter={(value: any, name: any) => [
-                                    `${value} result${value !== 1 ? "s" : ""} (${Math.round((value / totalResults) * 100)}%)`,
-                                    name,
-                                ]}
+                                formatter={(value, name) => {
+                                    const count = Number(value);
+                                    return [
+                                        `${count} result${count !== 1 ? "s" : ""} (${Math.round((count / totalResults) * 100)}%)`,
+                                        name,
+                                    ];
+                                }}
                             />
                         </PieChart>
                     </ResponsiveContainer>
