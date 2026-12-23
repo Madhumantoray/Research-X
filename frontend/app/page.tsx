@@ -5,7 +5,7 @@ import SearchBar from "@/components/SearchBar";
 import PaperCard from "@/components/PaperCard";
 import EmptyState from "@/components/EmptyState";
 import SkeletonLoader from "@/components/SkeletonLoader";
-import InsightsPanel from "@/components/InsightsPanel";
+import InsightsPanel, { type InsightsData } from "@/components/InsightsPanel";
 import ReaderModal from "@/components/ReaderModal";
 import { searchPapers, fetchInsights } from "@/lib/api";
 import { Paper } from "@/types/paper";
@@ -57,7 +57,7 @@ function RankingWeightSlider({
 
 export default function Home() {
   const [papers, setPapers] = useState<Paper[]>([]);
-  const [insights, setInsights] = useState<any>(null);
+  const [insights, setInsights] = useState<InsightsData | null>(null);
   const [loading, setLoading] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const [error, setError] = useState<string | null>(null);
