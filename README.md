@@ -1,5 +1,7 @@
 # Research-X
 
+[![CI](https://github.com/Madhumantoray/Research-X/actions/workflows/ci.yml/badge.svg)](https://github.com/Madhumantoray/Research-X/actions/workflows/ci.yml)
+
 Multilingual academic paper discovery. Research-X takes one English query, expands it into several languages with an LLM, searches in parallel, and re-ranks the combined results so you see relevant papers from different languages and sources instead of near-duplicates.
 
 Full write-up of the method: [PAPER.md](PAPER.md)
@@ -57,11 +59,18 @@ API docs: http://localhost:8000/docs
 
 ```bash
 cd backend
-pip install -r requirements-dev.txt
+pip install -r requirements-ci.txt
 python -m pytest tests -q
 ```
 
-The ranking tests pass fixed embedding vectors, so they run without downloading the sentence-transformers model.
+`requirements-ci.txt` is the lean, pinned set the suite actually imports: the
+ranking tests pass fixed embedding vectors and the pipeline tests use fake
+search results, so nothing downloads the sentence-transformers model and
+torch is not needed. `requirements-dev.txt` (`-r requirements.txt` plus pytest)
+installs the full runtime, including the model, if you want it.
+
+GitHub Actions runs the same backend suite plus a frontend lint and build on
+every push and pull request (`.github/workflows/ci.yml`).
 
 ### Frontend
 
