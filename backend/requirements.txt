@@ -11,6 +11,10 @@ requests
 langchain
 langchain-community
 langchain-google-genai
+# langchain-community's DuckDuckGo tool imports the `ddgs` package, which is a
+# separate distribution from `duckduckgo-search`. Without it the app raised
+# ImportError at startup.
+ddgs
 duckduckgo-search
 beautifulsoup4
 gunicorn

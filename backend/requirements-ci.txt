@@ -1,0 +1,31 @@
+# Everything the pytest suite imports, pinned to the versions it was verified
+# against. This is deliberately narrower than requirements.txt: the tests never
+# load the embedding model, so sentence-transformers, scikit-learn and torch are
+# not needed here (torch alone is about 2 GB of wheels).
+#
+# The app itself has to import for tests/test_app_imports.py, which is why the
+# runtime web dependencies are listed too.
+fastapi==0.162.5
+slowapi==0.1.10
+motor==3.7.1
+pydantic==2.14.4
+pydantic-settings==2.15.0
+python-dotenv==1.2.4
+httpx==0.29.0
+langdetect==1.0.9
+requests==2.34.2
+redis==8.1.0
+fakeredis==2.42.0
+tenacity==9.1.4
+
+# Research agent imports
+langchain-community==0.4.2
+langchain-google-genai==4.4.4
+ddgs==9.16.1
+beautifulsoup4==4.15.0
+
+# Ranking and clustering maths
+numpy==2.2.6
+
+# Test runner
+pytest==9.2.0
