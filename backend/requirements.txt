@@ -8,19 +8,13 @@ motor
 pymongo
 langdetect
 requests
-langchain
-langchain-community
-langchain-google-genai
-# langchain-community's DuckDuckGo tool imports the `ddgs` package, which is a
-# separate distribution from `duckduckgo-search`. Without it the app raised
-# ImportError at startup.
-ddgs
-duckduckgo-search
 beautifulsoup4
 gunicorn
 
-# ML / AI Core
-sentence-transformers
+# ML / AI core
+# Embeddings and generation go through the Gemini REST API (app/services/gemini_client.py).
+# sentence-transformers + torch used to sit here; removing them drops ~2 GB of CUDA
+# wheels from the build and several hundred MB from the running instance.
 scikit-learn
 numpy
 
@@ -31,6 +25,3 @@ tenacity
 
 # Rate Limiting
 slowapi
-
-# Experiment graphing (local scripts only)
-matplotlib
