@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/Madhumantoray/Research-X/actions/workflows/ci.yml/badge.svg)](https://github.com/Madhumantoray/Research-X/actions/workflows/ci.yml)
 
+**[Live app: research-x-mocha.vercel.app](https://research-x-mocha.vercel.app)** - search in any of ten languages, with ranking and topic clustering, running on Vercel with the API on Render.
+
 Multilingual academic paper discovery. Research-X takes one English query, expands it into several languages with an LLM, searches in parallel, and re-ranks the combined results so you see relevant papers from different languages and sources instead of near-duplicates.
 
 Full write-up of the method: [PAPER.md](PAPER.md)
