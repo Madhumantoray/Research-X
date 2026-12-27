@@ -5,14 +5,14 @@ FastAPI backend for the Research-X multilingual paper discovery system: it expan
 ## Architecture
 
 - **Framework**: FastAPI with async/await
-- **Search**: DuckDuckGo via `langchain-community`
-- **LLM**: Google Gemini (`langchain-google-genai`) for query translation, batch translation, cluster labels and summaries
-- **Embeddings**: `all-MiniLM-L6-v2` through `sentence-transformers`, loaded lazily
+- **Search**: arXiv, OpenAlex and Crossref public APIs over `httpx` (no key needed)
+- **LLM**: Google Gemini over plain REST (`app/services/gemini_client.py`) for query translation, batch translation, cluster labels and summaries
+- **Embeddings**: `gemini-embedding-001` through the Gemini API, batched and cached in-process (no local model)
 - **Ranking / clustering**: NumPy, scikit-learn (KMeans), TF-IDF keywords
 - **Cache**: Redis, falling back to fakeredis, then to a plain dict
 - **Rate limiting**: slowapi, 60 requests/minute per IP
 
-There is no database yet. `MONGODB_URL`, `SEMANTIC_SCHOLAR_API_KEY`, `CORE_API_KEY` and `ARXIV_API_URL` exist in `app/core/config.py`, but no code reads them: search currently goes through DuckDuckGo only.
+There is no database yet. `MONGODB_URL`, `SEMANTIC_SCHOLAR_API_KEY` and `CORE_API_KEY` exist in `app/core/config.py`, but no code reads them: search goes through arXiv, OpenAlex and Crossref, none of which need a key.
 
 ## Project structure
 
@@ -34,7 +34,7 @@ backend/
 │       ├── ranking_service.py   # SemanticRanker, DiversityRanker (MMR), HybridRanker
 │       ├── clustering_service.py# KMeans topic clustering
 │       ├── nlp_service.py       # TF-IDF keyword extraction
-│       ├── embedding_service.py # sentence-transformers wrapper
+│       ├── embedding_service.py # Gemini embeddings, cached
 │       └── cache_service.py     # Redis / in-memory response cache
 ├── experiments/                 # experiment runner, dataset, graph generation
 ├── scripts/                     # experiment and manual test scripts
@@ -99,4 +99,4 @@ pip install -r requirements-dev.txt
 python -m pytest tests -q
 ```
 
-The ranking tests pass fixed embedding vectors, so they do not download the sentence-transformers model.
+The ranking tests pass fixed embedding vectors, so they never call the embedding API.
