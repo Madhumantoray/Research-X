@@ -21,8 +21,11 @@ API_ROOT = "https://generativelanguage.googleapis.com/v1beta"
 # Current served models (see ai.google.dev/gemini-api/docs/models).
 # The first entry is the default; the rest are tried when it is overloaded,
 # which the Gemini API reports as a 503 rather than a 4xx.
-TEXT_MODEL = "gemini-3.8-flash"
-FALLBACK_TEXT_MODELS = ("gemini-3.6-flash", "gemini-helium")
+# Ordered fastest-first: the translation and query-expansion prompts are short,
+# and a lite model answers them in a second or two where the full flash models
+# were timing out from the deploy host.
+TEXT_MODEL = "gemini-3.5-flash-lite"
+FALLBACK_TEXT_MODELS = ("gemini-3.1-flash-lite", "gemini-3.8-flash")
 EMBED_MODEL = "gemini-embedding-001"
 EMBED_DIM = 768          # Matryoshka output size; smaller payload than the 3072 default
 EMBED_BATCH = 100        # Gemini's per-request limit for batchEmbedContents
@@ -59,7 +62,7 @@ async def generate_text(
     prompt: str,
     temperature: float = 0.3,
     model: str = TEXT_MODEL,
-    timeout: float = 20.0,
+    timeout: float = 25.0,
 ) -> Optional[str]:
     """
     Single-turn generation with a bounded retry.
