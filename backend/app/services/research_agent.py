@@ -7,39 +7,37 @@ from typing import Optional, Dict, Any, List
 
 from bs4 import BeautifulSoup
 import httpx
-from langchain_community.tools import DuckDuckGoSearchRun
-from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.output_parsers import StrOutputParser
 
 from app.core.config import settings
+from app.services import academic_search
+from app.services.gemini_client import generate_text
 
 logger = logging.getLogger(__name__)
+
+# Results requested per language per source. Ten languages x two sources stays
+# well inside both APIs' rate limits and keeps one search to a few seconds.
+PER_LANGUAGE_RESULTS = 20
 
 
 class ResearchAgent:
     def __init__(self):
-        self.search = DuckDuckGoSearchRun()
-        self.llm = None
+        # LLM calls go through app.services.gemini_client (plain REST, no SDK).
         if settings.GOOGLE_API_KEY:
             logger.info("ResearchAgent initialized with Google API Key")
-            self.llm = ChatGoogleGenerativeAI(
-                google_api_key=settings.GOOGLE_API_KEY,
-                model="gemini-2.0-flash",
-                temperature=0.3,
-                convert_system_message_to_human=True
-            )
         else:
-            logger.error("GOOGLE_API_KEY NOT FOUND in settings! Multilingual features will be disabled.")
+            logger.error(
+                "GOOGLE_API_KEY NOT FOUND in settings! Multilingual features will be disabled."
+            )
 
     async def search_articles(self, query: str) -> str:
-        """Search for articles using DuckDuckGo. Returns the raw result string."""
-        try:
-            results = self.search.run(query)
-            return results
-        except Exception as e:
-            logger.error(f"Search failed: {e}")
+        """Search academic sources and return the results as a plain-text block."""
+        results = await self.search_only(query, limit=10)
+        if not results:
             return "No results found due to error."
+        return "\n\n".join(
+            f"{item.get('title', '')}\n{item.get('snippet', '')}\n{item.get('link', '')}"
+            for item in results
+        )
 
     async def extract_content(self, url: str) -> str:
         """Extract main text content from a given URL using BeautifulSoup."""
@@ -69,37 +67,26 @@ class ResearchAgent:
             return f"Error extracting content: {e}"
 
     async def translate_content(self, text: str, target_language: str) -> str:
-        """Translate the text to the target language using LLM."""
-        if not self.llm:
-            return "[Error: Missing Google API Key] Unable to perform translation."
+        """Translate the text to the target language using Gemini."""
+        template = f"""You are a professional translator.
+Translate the following academic/technical text into {target_language}.
+Maintain the original technical meaning and tone.
 
-        try:
-            template = """You are a professional translator.
-            Translate the following academic/technical text into {language}.
-            Maintain the original technical meaning and tone.
-
-            Text:
-            {text}
-            """
-            prompt = ChatPromptTemplate.from_template(template)
-            chain = prompt | self.llm | StrOutputParser()
-            translated = await chain.ainvoke({"language": target_language, "text": text})
-            return translated
-        except Exception as e:
-            logger.error(f"Translation failed: {e}")
-            return f"Error during translation: {e}"
+Text:
+{text}
+"""
+        translated = await generate_text(template, temperature=0.2)
+        if not translated:
+            return "[Error: translation unavailable] Unable to perform translation."
+        return translated
 
     async def search_only(self, query: str, limit: int = 10) -> list:
-        """Search for articles using DuckDuckGo and return structured list."""
+        """Search arXiv and Semantic Scholar and return a structured list."""
         try:
-            from langchain_community.utilities import DuckDuckGoSearchAPIWrapper
-            wrapper = DuckDuckGoSearchAPIWrapper()
-            academic_query = f"{query} academic research paper -site:wikipedia.org"
-            logger.info(f"Performing academic search with query: {academic_query}")
-            results = wrapper.results(academic_query, max_results=limit)
-            return results
+            logger.info("Performing academic search with query: %s", query)
+            return await academic_search.search(query, limit=limit)
         except Exception as e:
-            logger.error(f"DuckDuckGo search failed: {e}")
+            logger.error(f"Academic search failed: {e}")
             return []
 
     async def process_request(self, query: str, target_language: str) -> Dict[str, Any]:
@@ -137,7 +124,7 @@ class ResearchAgent:
 
     async def generate_multilingual_queries(self, topic: str, target_languages: list = None) -> Dict[str, str]:
         """Translate the search topic into multiple languages to find global sources."""
-        if not self.llm:
+        if not settings.GOOGLE_API_KEY:
             return {"English": topic}
 
         if target_languages is None:
@@ -153,13 +140,18 @@ class ResearchAgent:
             Include the original English topic with key "English".
             Example: {{"English": "Nuclear Energy", "Spanish": "Energía Nuclear", ...}}
             """
-            response = await self.llm.ainvoke(prompt)
-            content = response.content.strip()
+            content = await generate_text(prompt, temperature=0.3)
+            if not content:
+                return {"English": topic}
+            content = content.strip()
             if "```json" in content:
                 content = content.split("```json")[1].split("```")[0]
             elif "```" in content:
                 content = content.split("```")[1].split("```")[0]
             queries = json.loads(content)
+            if not isinstance(queries, dict) or not queries:
+                return {"English": topic}
+            queries.setdefault("English", topic)
             return queries
         except Exception as e:
             logger.error(f"Multilingual query generation failed: {e}", exc_info=True)
@@ -167,7 +159,7 @@ class ResearchAgent:
 
     async def translate_results(self, results: list, target_language: str) -> list:
         """Batch-translate titles/snippets back to the user's preferred language."""
-        if not self.llm or not results:
+        if not settings.GOOGLE_API_KEY or not results:
             return results
 
         processed_results = []
@@ -180,8 +172,10 @@ class ResearchAgent:
             JSON:
             {json.dumps(minified_results, ensure_ascii=False)}
             """
-            response = await self.llm.ainvoke(prompt)
-            content = response.content.strip()
+            content = await generate_text(prompt, temperature=0.1)
+            if not content:
+                return results
+            content = content.strip()
             if "```json" in content:
                 content = content.split("```json")[1].split("```")[0]
             elif "```" in content:
@@ -225,7 +219,7 @@ class ResearchAgent:
         """
         Comprehensive global search pipeline:
         1. Generate queries in 10+ languages (Gemini)
-        2. Run parallel DuckDuckGo searches
+        2. Run parallel arXiv + Semantic Scholar searches
         3. Interleave + deduplicate
         4. [ML] HybridRanker (HMDR) — Semantic similarity + MMR diversity,
            applied to the whole candidate set
@@ -241,19 +235,13 @@ class ResearchAgent:
         queries_map = await self.generate_multilingual_queries(query)
         logger.info(f"Queries generated: {list(queries_map.keys())}")
 
-        # Step 2: Parallel searches (100 results per language)
-        from langchain_community.utilities import DuckDuckGoSearchAPIWrapper
-        wrapper = DuckDuckGoSearchAPIWrapper()
-
+        # Step 2: Parallel academic searches (arXiv + Semantic Scholar)
         async def run_lang_search(lang, q):
             try:
-                search_q = f"{q} -site:wikipedia.org"
-                loop = asyncio.get_running_loop()
-                results = await loop.run_in_executor(
-                    None, lambda: wrapper.results(search_q, max_results=100)
-                )
+                results = await academic_search.search(q, limit=PER_LANGUAGE_RESULTS)
                 for r in results:
                     r['source_language'] = lang
+                logger.info("Search for %s returned %d papers", lang, len(results))
                 return results
             except Exception as e:
                 logger.error(f"Search failed for {lang}: {e}")

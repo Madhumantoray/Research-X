@@ -41,13 +41,6 @@ def _gemini_generate_label(keywords: List[str]) -> Optional[str]:
         if not settings.GOOGLE_API_KEY:
             return None
 
-        from langchain_google_genai import ChatGoogleGenerativeAI
-        llm = ChatGoogleGenerativeAI(
-            google_api_key=settings.GOOGLE_API_KEY,
-            model="gemini-2.0-flash",
-            temperature=0.1,
-            convert_system_message_to_human=True,
-        )
         kw_str = ", ".join(keywords)
         prompt = (
             f"Given these keywords from a cluster of academic papers: [{kw_str}]\n"
@@ -56,8 +49,11 @@ def _gemini_generate_label(keywords: List[str]) -> Optional[str]:
             "'Multilingual NLP Evaluation'\n"
             "Return ONLY the label, nothing else."
         )
-        result = llm.invoke(prompt)
-        label = result.content.strip().strip('"').strip("'")
+        from app.services.gemini_client import generate_text_sync
+        raw = generate_text_sync(prompt, temperature=0.1)
+        if not raw:
+            return None
+        label = raw.strip().strip('"').strip("'")
         # Sanity check: reject if too long or empty
         if label and len(label) < 60:
             return label

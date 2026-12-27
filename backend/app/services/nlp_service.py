@@ -10,35 +10,19 @@ import re
 from typing import List, Optional, Dict, Any
 
 from app.core.config import settings
+from app.services.gemini_client import generate_text
 
 logger = logging.getLogger(__name__)
 
 
 class NLPService:
-    def __init__(self):
-        self._llm = None
-
-    def _get_llm(self):
-        if self._llm is None and settings.GOOGLE_API_KEY:
-            try:
-                from langchain_google_genai import ChatGoogleGenerativeAI
-                self._llm = ChatGoogleGenerativeAI(
-                    google_api_key=settings.GOOGLE_API_KEY,
-                    model="gemini-2.0-flash",
-                    temperature=0.2,
-                    convert_system_message_to_human=True,
-                )
-            except Exception as e:
-                logger.error(f"Failed to init LLM for NLP: {e}")
-        return self._llm
 
     async def summarize_paper(self, title: str, abstract: str) -> Optional[str]:
         """
         Generate a 2-sentence plain-language summary of a research paper.
         Returns None if LLM is unavailable or on error.
         """
-        llm = self._get_llm()
-        if not llm:
+        if not settings.GOOGLE_API_KEY:
             return None
 
         text = f"Title: {title}\nAbstract: {abstract}"
