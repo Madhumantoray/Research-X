@@ -6,6 +6,13 @@ Multilingual academic paper discovery. Research-X takes one English query, expan
 
 Full write-up of the method: [PAPER.md](PAPER.md)
 
+## Where to look first
+
+- `backend/app/services/ranking_service.py` - the re-ranker: semantic similarity combined with a Maximal Marginal Relevance penalty against results already picked.
+- `backend/app/services/research_agent.py` - the multi-step research flow over search results.
+- `backend/tests/test_ranking.py` - ranking behaviour tested with fixed embedding vectors, so it runs without downloading the model.
+- `PAPER.md` - the method, the experiment results and the limitations in full.
+
 ## How it works
 
 1. **Multilingual query generation.** Gemini 2.0 Flash (via LangChain) produces equivalent queries in other languages.
