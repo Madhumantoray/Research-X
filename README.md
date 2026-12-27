@@ -10,14 +10,14 @@ Full write-up of the method: [PAPER.md](PAPER.md)
 
 - `backend/app/services/ranking_service.py` - the re-ranker: semantic similarity combined with a Maximal Marginal Relevance penalty against results already picked.
 - `backend/app/services/research_agent.py` - the multi-step research flow over search results.
-- `backend/tests/test_ranking.py` - ranking behaviour tested with fixed embedding vectors, so it runs without downloading the model.
+- `backend/tests/test_ranking.py` - ranking behaviour tested with fixed embedding vectors, so it runs without calling the embedding API.
 - `PAPER.md` - the method, the experiment results and the limitations in full.
 
 ## How it works
 
-1. **Multilingual query generation.** Gemini 2.0 Flash (via LangChain) produces equivalent queries in other languages.
-2. **Parallel search.** The queries run concurrently in ten languages and results are merged and de-duplicated.
-3. **Embeddings.** Titles and snippets are embedded with `all-MiniLM-L6-v2` (sentence-transformers). That model is trained on English, so non-English titles are compared approximately: the multilingual coverage comes from searching in ten languages, not from a cross-lingual encoder.
+1. **Multilingual query generation.** Gemini (`gemini-3.8-flash`) produces equivalent queries in other languages.
+2. **Parallel search.** The queries run concurrently in ten languages against three free academic APIs: arXiv, OpenAlex and Crossref. Results are merged and de-duplicated. OpenAlex and Crossref carry works in their original language, so non-English queries find real papers rather than nothing.
+3. **Embeddings.** Titles and snippets are embedded with Gemini's embedding model (`gemini-embedding-001`), which covers 100+ languages, so non-English titles are compared in the same vector space as the query. The embeddings are fetched over HTTP; nothing runs locally.
 4. **Hybrid ranking.** `HybridRanker` ranks the whole candidate set, combining semantic similarity to the query with a Maximal Marginal Relevance diversity penalty:
    `score = lambda * sim(query, doc) - (1 - lambda) * max sim(doc, already selected)`
    Default `lambda = 0.65`, adjustable per request (`lambda_param`). Ranking runs on the retrieved titles and snippets, before translation.
@@ -27,7 +27,7 @@ Full write-up of the method: [PAPER.md](PAPER.md)
 
 ## Tech stack
 
-- Backend: Python 3.11, FastAPI, Uvicorn/Gunicorn, sentence-transformers, scikit-learn, LangChain + Google Gemini, Redis (falls back to in-memory fakeredis), slowapi rate limiting (60 requests/min per IP)
+- Backend: Python 3.11, FastAPI, Uvicorn/Gunicorn, Google Gemini (generation and embeddings over REST), scikit-learn, Redis (falls back to in-memory fakeredis), slowapi rate limiting (60 requests/min per IP)
 - Frontend: Next.js, React, TypeScript, Tailwind CSS, Recharts
 - Deploy config: `render.yaml` (backend on Render)
 
@@ -117,7 +117,7 @@ Open http://localhost:3000
 
 ## Limitations
 
-- Results depend on web search coverage and on Gemini translation quality.
-- The embedding model is English (`all-MiniLM-L6-v2`), so similarity scores for non-English titles and snippets are approximate. The pipeline works around this by searching in many languages rather than by using a cross-lingual encoder; a multilingual model is future work.
+- Results depend on the coverage of the three academic sources (arXiv, OpenAlex, Crossref) and on Gemini translation quality. Coverage differs by field: arXiv skews to physics, maths and computer science.
+- Semantic Scholar's public API is rate-limited without a key, so it is not queried by default.
 - Relevance in the experiments is measured with embedding similarity or an LLM judge, not a human-labelled benchmark.
-- Requires a Google API key for the LLM features.
+- Requires a Google API key: generation and embeddings both go through Gemini.
