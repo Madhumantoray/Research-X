@@ -19,13 +19,13 @@ def result(link, title, snippet="snippet"):
 
 
 class FakeSearch:
-    """Stand-in for langchain_community's DuckDuckGoSearchAPIWrapper."""
+    """Stand-in for app.services.academic_search.search."""
 
     #: query -> list of raw results, or an exception instance to raise
     responses: dict = {}
     calls: list = []
 
-    def results(self, query, max_results=100):
+    async def search(self, query, limit=20):
         FakeSearch.calls.append(query)
         response = FakeSearch.responses.get(query, [])
         if isinstance(response, Exception):
@@ -35,14 +35,12 @@ class FakeSearch:
 
 @pytest.fixture
 def fake_search(monkeypatch):
-    """Route the pipeline's DuckDuckGo wrapper to FakeSearch."""
-    import langchain_community.utilities
+    """Route the pipeline's academic search to FakeSearch."""
+    from app.services import academic_search
 
     FakeSearch.responses = {}
     FakeSearch.calls = []
-    monkeypatch.setattr(
-        langchain_community.utilities, "DuckDuckGoSearchAPIWrapper", FakeSearch
-    )
+    monkeypatch.setattr(academic_search, "search", FakeSearch().search)
     return FakeSearch
 
 
@@ -74,8 +72,8 @@ def titles(papers):
 def test_results_are_interleaved_across_languages(fake_search, two_languages):
     """The merge alternates languages, so one language cannot fill the top of the list."""
     fake_search.responses = {
-        "topic -site:wikipedia.org": [result("https://a.example/1", "EN 1"), result("https://a.example/2", "EN 2")],
-        "tema -site:wikipedia.org": [result("https://b.example/1", "ES 1"), result("https://b.example/2", "ES 2")],
+        "topic": [result("https://a.example/1", "EN 1"), result("https://a.example/2", "EN 2")],
+        "tema": [result("https://b.example/1", "ES 1"), result("https://b.example/2", "ES 2")],
     }
 
     papers = run_search(use_ranking=False)
@@ -86,8 +84,8 @@ def test_results_are_interleaved_across_languages(fake_search, two_languages):
 def test_duplicate_links_are_collapsed_and_the_first_occurrence_is_kept(fake_search, two_languages):
     """The same paper found by two languages must appear once."""
     fake_search.responses = {
-        "topic -site:wikipedia.org": [result("https://same.example/paper", "EN copy")],
-        "tema -site:wikipedia.org": [result("https://same.example/paper", "ES copy"), result("https://b.example/2", "ES 2")],
+        "topic": [result("https://same.example/paper", "EN copy")],
+        "tema": [result("https://same.example/paper", "ES copy"), result("https://b.example/2", "ES 2")],
     }
 
     papers = run_search(use_ranking=False)
@@ -98,8 +96,8 @@ def test_duplicate_links_are_collapsed_and_the_first_occurrence_is_kept(fake_sea
 
 def test_each_result_carries_the_language_it_was_found_in(fake_search, two_languages):
     fake_search.responses = {
-        "topic -site:wikipedia.org": [result("https://a.example/1", "EN 1")],
-        "tema -site:wikipedia.org": [result("https://b.example/1", "ES 1")],
+        "topic": [result("https://a.example/1", "EN 1")],
+        "tema": [result("https://b.example/1", "ES 1")],
     }
 
     papers = run_search(use_ranking=False)
@@ -109,8 +107,8 @@ def test_each_result_carries_the_language_it_was_found_in(fake_search, two_langu
 
 def test_one_failing_language_does_not_drop_the_others(fake_search, two_languages):
     fake_search.responses = {
-        "topic -site:wikipedia.org": [result("https://a.example/1", "EN 1")],
-        "tema -site:wikipedia.org": RuntimeError("search backend unavailable"),
+        "topic": [result("https://a.example/1", "EN 1")],
+        "tema": RuntimeError("search backend unavailable"),
     }
 
     papers = run_search(use_ranking=False)
@@ -149,8 +147,8 @@ def reversing_ranker(monkeypatch):
 def test_page_is_sliced_from_the_ranked_set_not_from_the_search_order(fake_search, two_languages, reversing_ranker):
     """Ranking runs before pagination, so offset/limit index into the ranked list."""
     fake_search.responses = {
-        "topic -site:wikipedia.org": five_results(),
-        "tema -site:wikipedia.org": [],
+        "topic": five_results(),
+        "tema": [],
     }
 
     papers = run_search(offset=1, limit=2)
@@ -160,8 +158,8 @@ def test_page_is_sliced_from_the_ranked_set_not_from_the_search_order(fake_searc
 
 def test_the_ranker_sees_every_candidate(fake_search, two_languages, reversing_ranker):
     fake_search.responses = {
-        "topic -site:wikipedia.org": five_results(),
-        "tema -site:wikipedia.org": [],
+        "topic": five_results(),
+        "tema": [],
     }
 
     run_search(offset=0, limit=2)
@@ -172,8 +170,8 @@ def test_the_ranker_sees_every_candidate(fake_search, two_languages, reversing_r
 
 def test_lambda_param_reaches_the_ranker(fake_search, two_languages, reversing_ranker):
     fake_search.responses = {
-        "topic -site:wikipedia.org": five_results(),
-        "tema -site:wikipedia.org": [],
+        "topic": five_results(),
+        "tema": [],
     }
 
     run_search(lambda_param=0.2)
@@ -183,8 +181,8 @@ def test_lambda_param_reaches_the_ranker(fake_search, two_languages, reversing_r
 
 def test_offset_past_the_last_candidate_returns_nothing(fake_search, two_languages, reversing_ranker):
     fake_search.responses = {
-        "topic -site:wikipedia.org": five_results(),
-        "tema -site:wikipedia.org": [],
+        "topic": five_results(),
+        "tema": [],
     }
 
     assert run_search(offset=5, limit=2) == []
@@ -192,8 +190,8 @@ def test_offset_past_the_last_candidate_returns_nothing(fake_search, two_languag
 
 def test_ranking_failure_falls_back_to_the_search_order(fake_search, two_languages, monkeypatch):
     fake_search.responses = {
-        "topic -site:wikipedia.org": five_results(),
-        "tema -site:wikipedia.org": [],
+        "topic": five_results(),
+        "tema": [],
     }
 
     def boom(*args, **kwargs):
@@ -209,8 +207,8 @@ def test_ranking_failure_falls_back_to_the_search_order(fake_search, two_languag
 def test_ranking_can_be_switched_off_for_the_insights_endpoint(fake_search, two_languages, monkeypatch):
     """use_ranking=False must not call the ranker at all."""
     fake_search.responses = {
-        "topic -site:wikipedia.org": five_results(),
-        "tema -site:wikipedia.org": [],
+        "topic": five_results(),
+        "tema": [],
     }
 
     def boom(*args, **kwargs):
