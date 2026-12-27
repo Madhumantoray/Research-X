@@ -74,9 +74,9 @@ python -m pytest tests -q
 
 `requirements-ci.txt` is the lean, pinned set the suite actually imports: the
 ranking tests pass fixed embedding vectors and the pipeline tests use fake
-search results, so nothing downloads the sentence-transformers model and
-torch is not needed. `requirements-dev.txt` (`-r requirements.txt` plus pytest)
-installs the full runtime, including the model, if you want it.
+search results, so no API call is made and no model is downloaded.
+`requirements-dev.txt` (`-r requirements.txt` plus pytest) installs the full
+runtime if you want it.
 
 GitHub Actions runs the same backend suite plus a frontend lint and build on
 every push and pull request (`.github/workflows/ci.yml`).
