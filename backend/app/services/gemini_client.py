@@ -19,7 +19,10 @@ logger = logging.getLogger(__name__)
 API_ROOT = "https://generativelanguage.googleapis.com/v1beta"
 
 # Current served models (see ai.google.dev/gemini-api/docs/models).
+# The first entry is the default; the rest are tried when it is overloaded,
+# which the Gemini API reports as a 503 rather than a 4xx.
 TEXT_MODEL = "gemini-3.8-flash"
+FALLBACK_TEXT_MODELS = ("gemini-3.6-flash", "gemini-helium")
 EMBED_MODEL = "gemini-embedding-001"
 EMBED_DIM = 768          # Matryoshka output size; smaller payload than the 3072 default
 EMBED_BATCH = 100        # Gemini's per-request limit for batchEmbedContents
@@ -56,57 +59,91 @@ async def generate_text(
     prompt: str,
     temperature: float = 0.3,
     model: str = TEXT_MODEL,
-    timeout: float = 60.0,
+    timeout: float = 20.0,
 ) -> Optional[str]:
-    """Async single-turn generation. Returns None when the key is missing or the call fails."""
+    """
+    Single-turn generation with a bounded retry.
+
+    Gemini returns 503 when a model is at capacity and can also stall; either way
+    one attempt per model, then the next model in the chain, keeps a request from
+    hanging for a minute and falling back to English-only results.
+    """
     key = api_key()
     if not key:
         logger.warning("Gemini call skipped: GOOGLE_API_KEY not set")
         return None
 
-    url = f"{API_ROOT}/models/{model}:generateContent"
-    try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            response = await client.post(
-                url, json=_text_body(prompt, temperature), headers={"x-goog-api-key": key}
+    models = [model] + [m for m in FALLBACK_TEXT_MODELS if m != model]
+    for attempt, name in enumerate(models):
+        url = f"{API_ROOT}/models/{name}:generateContent"
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.post(
+                    url, json=_text_body(prompt, temperature), headers={"x-goog-api-key": key}
+                )
+        except Exception as exc:
+            logger.warning(
+                "Gemini %s request error (%s): %s", name, type(exc).__name__, exc
             )
-        if response.status_code != 200:
-            logger.error(
-                "Gemini %s failed (%s): %s", model, response.status_code, response.text[:300]
-            )
-            return None
-        return _extract_text(response.json())
-    except Exception as exc:
-        logger.error("Gemini %s request error: %s", model, exc)
-        return None
+            continue
+
+        if response.status_code == 200:
+            text = _extract_text(response.json())
+            if text:
+                if attempt:
+                    logger.info("Gemini answered with fallback model %s", name)
+                return text
+            logger.warning("Gemini %s returned no text", name)
+            continue
+
+        logger.warning(
+            "Gemini %s failed (%s): %s", name, response.status_code, response.text[:200]
+        )
+        if response.status_code in (400, 401, 403, 404):
+            # A bad key or a retired model will fail the same way on every model.
+            break
+
+    return None
 
 
 def generate_text_sync(
     prompt: str,
     temperature: float = 0.3,
     model: str = TEXT_MODEL,
-    timeout: float = 30.0,
+    timeout: float = 15.0,
 ) -> Optional[str]:
-    """Blocking variant, for the synchronous clustering path."""
+    """Blocking variant with the same bounded retry, for the synchronous clustering path."""
     key = api_key()
     if not key:
         return None
 
-    url = f"{API_ROOT}/models/{model}:generateContent"
-    try:
-        with httpx.Client(timeout=timeout) as client:
-            response = client.post(
-                url, json=_text_body(prompt, temperature), headers={"x-goog-api-key": key}
+    models = [model] + [m for m in FALLBACK_TEXT_MODELS if m != model]
+    for name in models:
+        url = f"{API_ROOT}/models/{name}:generateContent"
+        try:
+            with httpx.Client(timeout=timeout) as client:
+                response = client.post(
+                    url, json=_text_body(prompt, temperature), headers={"x-goog-api-key": key}
+                )
+        except Exception as exc:
+            logger.warning(
+                "Gemini %s request error (%s): %s", name, type(exc).__name__, exc
             )
-        if response.status_code != 200:
-            logger.error(
-                "Gemini %s failed (%s): %s", model, response.status_code, response.text[:300]
-            )
-            return None
-        return _extract_text(response.json())
-    except Exception as exc:
-        logger.error("Gemini %s request error: %s", model, exc)
-        return None
+            continue
+
+        if response.status_code == 200:
+            text = _extract_text(response.json())
+            if text:
+                return text
+            continue
+
+        logger.warning(
+            "Gemini %s failed (%s): %s", name, response.status_code, response.text[:200]
+        )
+        if response.status_code in (400, 401, 403, 404):
+            break
+
+    return None
 
 
 def _embed_request(text: str, dim: Optional[int]) -> dict:
