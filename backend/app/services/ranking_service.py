@@ -7,11 +7,20 @@ Contains:
   - HybridRanker: combines both — academically novel contribution
 
 Key ML Transparency features (DEBUG_RANKING=True):
-  - semantic_score  : cosine similarity between query and paper embeddings
+  - semantic_score  : cosine similarity between query and paper embeddings, shifted to [0,1]
   - diversity_score : MMR penalty (similarity to already-selected documents)
   - final_score     : λ·semantic − (1−λ)·diversity_penalty
-  - confidence      : human-readable relevance tier (⭐ High / ⚠️ Medium / 🔵 Low)
+  - confidence      : relevance tier (⭐ High / ⚠️ Medium / 🔵 Low), relative to the
+                      result set the reader is looking at (see label_relevance)
   - reason          : Explainable AI sentence explaining the match
+
+The confidence tier is assigned per page, not per score. A fixed cut-off cannot
+work here: raw scores depend on the embedding model and on how the search
+engines phrased their titles, so the same threshold labels a whole result set
+the same way (all "Low" when the model returns short, unrelated matches, all
+"High" when it returns near-duplicates). Comparing each paper with the rest of
+its own result set keeps the tier meaningful, and leaves the MMR ranking — the
+part that actually orders the page — untouched.
 """
 
 import logging
@@ -24,29 +33,82 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 
 
-def _assign_confidence(score: float) -> str:
-    """Map a cosine similarity score to a human-readable confidence tier."""
-    if score >= 0.75:
-        return "⭐ High relevance"
-    elif score >= 0.50:
-        return "⚠️ Medium relevance"
-    else:
-        return "🔵 Low relevance"
+CONFIDENCE_HIGH = "⭐ High relevance"
+CONFIDENCE_MEDIUM = "⚠️ Medium relevance"
+CONFIDENCE_LOW = "🔵 Low relevance"
+
+# Tiers are cut on the percentile of a paper's semantic score inside its own
+# result set: the strongest third reads High, the middle third Medium, the
+# weakest third Low. See the module docstring for why not a fixed score.
+HIGH_TIER_PERCENTILE = 2.0 / 3.0
+MEDIUM_TIER_PERCENTILE = 1.0 / 3.0
+
+# Scores are rounded to four decimals before they reach here, so anything
+# closer than this is a tie and must land in the same tier.
+_TIE_EPSILON = 1e-9
 
 
-def _build_reason(score: float, diversity_penalty: float, source: str) -> str:
+def _percentile_ranks(scores: List[float]) -> List[float]:
+    """
+    Midrank percentile of each score inside the set: the share of the set that
+    scores at or below it. Ties share one percentile, so papers with equal
+    scores always get equal tiers.
+    """
+    n = len(scores)
+    if n == 0:
+        return []
+    if n == 1:
+        # A single result is neither the best nor the worst of anything; the
+        # middle tier is the only honest answer.
+        return [0.5]
+
+    percentiles = []
+    for score in scores:
+        below = sum(1 for other in scores if other < score - _TIE_EPSILON)
+        equal = sum(1 for other in scores if abs(other - score) <= _TIE_EPSILON)
+        percentiles.append((below + 0.5 * equal) / n)
+    return percentiles
+
+
+def _tier_for_percentile(percentile: float) -> str:
+    if percentile >= HIGH_TIER_PERCENTILE:
+        return CONFIDENCE_HIGH
+    if percentile >= MEDIUM_TIER_PERCENTILE:
+        return CONFIDENCE_MEDIUM
+    return CONFIDENCE_LOW
+
+
+def _assign_confidence_tiers(scores: List[float]) -> List[str]:
+    """Relevance tier per paper, each judged against the rest of the same set."""
+    return [_tier_for_percentile(p) for p in _percentile_ranks(scores)]
+
+
+def _build_reason(
+    score: float,
+    diversity_penalty: float,
+    source: str,
+    percentile: Optional[float] = None,
+) -> str:
     """
     Generate a plain-English Explainable AI reason for why this paper was ranked here.
     This is used in the frontend 'Why this result?' tooltip.
+
+    The similarity phrase compares the paper with the rest of its result set, the
+    same comparison the confidence tier uses. It deliberately says nothing about
+    the paper's position in the list: HMDR promotes papers for being unlike the
+    ones already picked, so the strongest match is not always the first card and
+    a first card is not always the strongest match.
     """
     parts = []
 
-    if score >= 0.75:
-        parts.append("high semantic similarity to your query")
-    elif score >= 0.50:
-        parts.append("moderate semantic similarity to your query")
+    if percentile is None:
+        parts.append(f"semantic similarity {score:.2f} to your query")
+    elif percentile >= HIGH_TIER_PERCENTILE:
+        parts.append(f"one of the strongest matches in this result set ({score:.2f}, top third)")
+    elif percentile >= MEDIUM_TIER_PERCENTILE:
+        parts.append(f"a middle-of-the-set match ({score:.2f}, middle third)")
     else:
-        parts.append("some topical overlap with your query")
+        parts.append(f"one of the weaker matches in this result set ({score:.2f}, bottom third)")
 
     if diversity_penalty < 0.3:
         parts.append("unique source not covered by other results")
@@ -200,11 +262,13 @@ class HybridRanker:
       - λ = lambda_param (default 0.65 — relevance-leaning but diversity-conscious)
 
     Transparency fields added to each paper (when DEBUG_RANKING=True):
-      - semantic_score   : raw cosine similarity [0, 1]
+      - semantic_score   : shifted cosine similarity [0, 1]
       - diversity_score  : diversity penalty from MMR [0, 1]
       - final_score      : λ·semantic − (1−λ)·diversity_penalty
-      - confidence       : "⭐ High relevance" / "⚠️ Medium relevance" / "🔵 Low relevance"
-      - reason           : plain-English explanation of why this paper was ranked here
+
+    The relevance tier (confidence) and its plain-English reason are not set
+    here: they compare a paper with the other papers on the same page, so they
+    are added by label_relevance once the page has been paginated.
     """
 
     def __init__(self):
@@ -235,30 +299,40 @@ class HybridRanker:
             paper_embeddings=paper_embs,
         )
 
-        # Attach full ML transparency metadata to each paper
+        # Attach the numeric transparency fields. Only papers the ranker actually
+        # scored get them: when embeddings are unavailable the MMR order is not a
+        # ranking at all, and reporting 0.0 would read as "perfectly irrelevant"
+        # rather than "not measured".
+        scored = 0
         for paper in ranked:
-            semantic = paper.get("similarity_score", 0.0)
+            if "similarity_score" not in paper:
+                continue
+            scored += 1
+            semantic = paper["similarity_score"]
             diversity_penalty = paper.get("_diversity_penalty", 0.0)
             final = round(lambda_param * semantic - (1 - lambda_param) * diversity_penalty, 4)
-            source_lang = paper.get("source_language", "unknown")
 
             if settings.DEBUG_RANKING:
                 paper["semantic_score"] = semantic
                 paper["diversity_score"] = diversity_penalty
                 paper["final_score"] = final
-                paper["confidence"] = _assign_confidence(semantic)
-                paper["reason"] = _build_reason(semantic, diversity_penalty, source_lang)
 
             # Always log top-paper scores for examiner-facing logs
             if paper.get("mmr_rank") == 1:
                 logger.info(
-                    "HybridRanker top result | title='%s' | semantic=%.4f | diversity_penalty=%.4f | final=%.4f | confidence=%s",
+                    "HybridRanker top result | title='%s' | semantic=%.4f | diversity_penalty=%.4f | final=%.4f",
                     paper.get("title", "")[:60],
                     semantic,
                     diversity_penalty,
                     final,
-                    _assign_confidence(semantic),
                 )
+
+        if scored == 0:
+            logger.warning(
+                "HybridRanker: embeddings unavailable — %d candidates left in search-engine order, "
+                "no semantic scores and no relevance tiers",
+                len(ranked),
+            )
 
         logger.info(
             "HybridRanker complete. Total ranked: %d | Top semantic: %.4f",
@@ -266,6 +340,55 @@ class HybridRanker:
             ranked[0].get("semantic_score", ranked[0].get("similarity_score", 0)) if ranked else 0,
         )
         return ranked
+
+
+def label_relevance(papers: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Add the relevance tier and the plain-English reason to one page of results.
+
+    Tiers compare each paper with the other papers on the same page, so the
+    labels describe the result set the reader is actually looking at. A page
+    the ranker never scored gets no tier at all: "Low relevance" on an
+    unranked list would be a claim about a measurement that did not happen.
+    """
+    if not papers:
+        return papers
+
+    if any(p.get("semantic_score") is None for p in papers):
+        logger.warning(
+            "Relevance labelling skipped: %d of %d results carry no semantic score "
+            "(ranking did not run)",
+            sum(1 for p in papers if p.get("semantic_score") is None),
+            len(papers),
+        )
+        return papers
+
+    scores = [float(p["semantic_score"]) for p in papers]
+    percentiles = _percentile_ranks(scores)
+    total = len(papers)
+
+    for position, (paper, score, percentile) in enumerate(
+        zip(papers, scores, percentiles), start=1
+    ):
+        paper["confidence"] = _tier_for_percentile(percentile)
+        paper["reason"] = _build_reason(
+            score,
+            float(paper.get("diversity_score") or 0.0),
+            paper.get("source_language", "unknown"),
+            percentile=percentile,
+        )
+
+    tiers = [p["confidence"] for p in papers]
+    logger.info(
+        "Relevance tiers | %d results | High=%d Medium=%d Low=%d | top=%.4f bottom=%.4f",
+        total,
+        tiers.count(CONFIDENCE_HIGH),
+        tiers.count(CONFIDENCE_MEDIUM),
+        tiers.count(CONFIDENCE_LOW),
+        max(scores),
+        min(scores),
+    )
+    return papers
 
 
 # Singletons
