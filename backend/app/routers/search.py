@@ -48,6 +48,10 @@ class MetaInfo(BaseModel):
     source: str
     rate_limited: bool = False
     debug_ranking: bool = False
+    # True when the HMDR ranker actually scored this result set. False means the
+    # embeddings were unavailable, so the papers are in search-engine order and
+    # carry no relevance tier.
+    ranking_applied: bool = False
 
 class SearchResponse(BaseModel):
     query: str
@@ -99,6 +103,12 @@ async def search_papers_endpoint(request: SearchRequest, http_request: Request):
             lambda_param=request.lambda_param,
         )
 
+        # Relevance tiers are relative to the page the reader sees, so they are
+        # assigned here, after pagination, over exactly these papers.
+        if global_results:
+            from app.services.ranking_service import label_relevance
+            global_results = label_relevance(global_results)
+
         papers = []
         for item in global_results:
             papers.append(PaperItem(
@@ -128,6 +138,9 @@ async def search_papers_endpoint(request: SearchRequest, http_request: Request):
             source="global_research_agent",
             rate_limited=False,
             debug_ranking=settings.DEBUG_RANKING,
+            ranking_applied=any(
+                item.get("semantic_score") is not None for item in global_results
+            ),
         )
         response = SearchResponse(
             query=request.query,
