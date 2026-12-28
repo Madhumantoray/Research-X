@@ -9,7 +9,8 @@ Everything here talks to the public Gemini REST API with httpx instead.
 
 import logging
 import os
-from typing import List, Optional, Sequence
+import time
+from typing import List, Optional, Sequence, Tuple
 
 import httpx
 import numpy as np
@@ -28,7 +29,14 @@ TEXT_MODEL = "gemini-3.5-flash-lite"
 FALLBACK_TEXT_MODELS = ("gemini-3.1-flash-lite", "gemini-3.8-flash")
 EMBED_MODEL = "gemini-embedding-001"
 EMBED_DIM = 768          # Matryoshka output size; smaller payload than the 3072 default
-EMBED_BATCH = 100        # Gemini's per-request limit for batchEmbedContents
+EMBED_BATCH = 50         # texts per request: half of Gemini's 100 limit, so one
+                         # slow or throttled batch cannot sink a whole result set
+EMBED_MAX_CHARS = 1500   # title + abstract snippet; bounds the tokens per request
+EMBED_ATTEMPTS = 3
+EMBED_BACKOFF_SECONDS = (2.0, 6.0)
+# 429 (quota / rate) and the 5xx family are transient: the same batch usually
+# goes through a few seconds later, so they are retried rather than dropped.
+EMBED_RETRYABLE = frozenset({429, 500, 502, 503, 504})
 
 
 def api_key() -> str:
@@ -163,15 +171,20 @@ def _embed_request(text: str, dim: Optional[int]) -> dict:
 def embed_texts_sync(
     texts: Sequence[str],
     dim: Optional[int] = EMBED_DIM,
-    timeout: float = 60.0,
+    timeout: float = 45.0,
 ) -> Optional[np.ndarray]:
     """
     Embed a list of strings with the Gemini embedding endpoint.
 
     Returns an (n, d) float32 array, or None when embeddings are unavailable
     (no key, HTTP error, malformed response) so callers can degrade gracefully.
+
+    Every batch is retried on transient errors and split in half if it still
+    fails, so one oversized or throttled request costs a smaller batch rather
+    than the whole ranking. A search embeds a few hundred candidates at once;
+    losing all of them silently is what made every result look unranked.
     """
-    cleaned = [(text or "unknown").strip() or "unknown" for text in texts]
+    cleaned = [(text or "unknown").strip()[:EMBED_MAX_CHARS] or "unknown" for text in texts]
     if not cleaned:
         return None
 
@@ -180,42 +193,112 @@ def embed_texts_sync(
         logger.warning("Embedding call skipped: GOOGLE_API_KEY not set")
         return None
 
-    url = f"{API_ROOT}/models/{EMBED_MODEL}:batchEmbedContents"
     vectors: List[List[float]] = []
 
     try:
         with httpx.Client(timeout=timeout) as client:
+            current_dim = dim
             for start in range(0, len(cleaned), EMBED_BATCH):
                 chunk = cleaned[start:start + EMBED_BATCH]
-                body = {"requests": [_embed_request(text, dim) for text in chunk]}
-                response = client.post(url, json=body, headers={"x-goog-api-key": key})
-
-                if response.status_code == 400 and dim:
-                    # Some model revisions reject outputDimensionality; retry once at native size.
-                    logger.warning("Embedding rejected dim=%s, retrying at native size", dim)
-                    body = {"requests": [_embed_request(text, None) for text in chunk]}
-                    response = client.post(url, json=body, headers={"x-goog-api-key": key})
-
-                if response.status_code != 200:
+                values, current_dim = _embed_chunk(client, chunk, current_dim, key)
+                if values is None:
                     logger.error(
-                        "Gemini embeddings failed (%s): %s",
-                        response.status_code,
-                        response.text[:300],
+                        "Gemini embeddings unavailable — %d of %d texts could not be embedded",
+                        len(cleaned) - start,
+                        len(cleaned),
                     )
                     return None
-
-                payload = response.json()
-                embeddings = payload.get("embeddings") or []
-                if len(embeddings) != len(chunk):
-                    logger.error(
-                        "Gemini embeddings returned %d vectors for %d inputs",
-                        len(embeddings),
-                        len(chunk),
-                    )
-                    return None
-                vectors.extend(item.get("values") or [] for item in embeddings)
+                vectors.extend(values)
 
         return np.asarray(vectors, dtype=np.float32)
     except Exception as exc:
         logger.error("Gemini embeddings request error: %s", exc)
         return None
+
+
+def _embed_chunk(
+    client: httpx.Client,
+    chunk: Sequence[str],
+    dim: Optional[int],
+    key: str,
+) -> Tuple[Optional[List[List[float]]], Optional[int]]:
+    """Embed one batch, halving it when it keeps failing. Returns (vectors, dim)."""
+    values, dim = _embed_batch(client, chunk, dim, key)
+    if values is not None:
+        return values, dim
+
+    if len(chunk) == 1:
+        logger.error("Gemini embeddings failed for a single text; giving up on this batch")
+        return None, dim
+
+    middle = len(chunk) // 2
+    logger.warning("Gemini embeddings failed for %d texts; retrying as two smaller batches", len(chunk))
+    left, dim = _embed_chunk(client, chunk[:middle], dim, key)
+    right, dim = _embed_chunk(client, chunk[middle:], dim, key)
+    if left is None or right is None:
+        return None, dim
+    return left + right, dim
+
+
+def _embed_batch(
+    client: httpx.Client,
+    chunk: Sequence[str],
+    dim: Optional[int],
+    key: str,
+) -> Tuple[Optional[List[List[float]]], Optional[int]]:
+    """One batchEmbedContents call with bounded retries on transient errors."""
+    url = f"{API_ROOT}/models/{EMBED_MODEL}:batchEmbedContents"
+
+    for attempt in range(EMBED_ATTEMPTS):
+        body = {"requests": [_embed_request(text, dim) for text in chunk]}
+        try:
+            response = client.post(url, json=body, headers={"x-goog-api-key": key})
+        except Exception as exc:
+            logger.warning(
+                "Gemini embeddings request error (attempt %d/%d, %d texts): %s",
+                attempt + 1,
+                EMBED_ATTEMPTS,
+                len(chunk),
+                exc,
+            )
+            if attempt + 1 < EMBED_ATTEMPTS:
+                time.sleep(EMBED_BACKOFF_SECONDS[min(attempt, len(EMBED_BACKOFF_SECONDS) - 1)])
+            continue
+
+        if response.status_code == 200:
+            payload = response.json()
+            embeddings = payload.get("embeddings") or []
+            if len(embeddings) != len(chunk):
+                logger.error(
+                    "Gemini embeddings returned %d vectors for %d inputs",
+                    len(embeddings),
+                    len(chunk),
+                )
+                return None, dim
+            return [item.get("values") or [] for item in embeddings], dim
+
+        if response.status_code == 400 and dim:
+            # Some model revisions reject outputDimensionality; drop to native size.
+            logger.warning("Embedding rejected dim=%s, retrying at native size", dim)
+            dim = None
+            continue
+
+        if response.status_code in EMBED_RETRYABLE:
+            logger.warning(
+                "Gemini embeddings throttled (%s, attempt %d/%d, %d texts): %s",
+                response.status_code,
+                attempt + 1,
+                EMBED_ATTEMPTS,
+                len(chunk),
+                response.text[:200],
+            )
+            if attempt + 1 < EMBED_ATTEMPTS:
+                time.sleep(EMBED_BACKOFF_SECONDS[min(attempt, len(EMBED_BACKOFF_SECONDS) - 1)])
+            continue
+
+        logger.error(
+            "Gemini embeddings failed (%s): %s", response.status_code, response.text[:300]
+        )
+        return None, dim
+
+    return None, dim
