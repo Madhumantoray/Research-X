@@ -9,11 +9,15 @@ import pytest
 
 from app.services import ranking_service
 from app.services.ranking_service import (
+    CONFIDENCE_HIGH,
+    CONFIDENCE_LOW,
+    CONFIDENCE_MEDIUM,
     DiversityRanker,
     HybridRanker,
     SemanticRanker,
-    _assign_confidence,
+    _assign_confidence_tiers,
     _build_reason,
+    label_relevance,
 )
 
 # Query points along the x axis.
@@ -200,31 +204,67 @@ def test_semantic_ranker_scores_zero_when_embeddings_are_unavailable(monkeypatch
 
 
 @pytest.mark.parametrize(
-    "score,expected",
+    "scores,expected",
     [
-        (1.0, "⭐ High relevance"),
-        (0.75, "⭐ High relevance"),
-        (0.74, "⚠️ Medium relevance"),
-        (0.50, "⚠️ Medium relevance"),
-        (0.49, "🔵 Low relevance"),
-        (0.0, "🔵 Low relevance"),
+        # A spread of distinct scores: strongest third High, weakest third Low.
+        (
+            [0.99, 0.96, 0.93, 0.90, 0.87, 0.84],
+            [
+                CONFIDENCE_HIGH,
+                CONFIDENCE_HIGH,
+                CONFIDENCE_MEDIUM,
+                CONFIDENCE_MEDIUM,
+                CONFIDENCE_LOW,
+                CONFIDENCE_LOW,
+            ],
+        ),
+        # A single result is neither best nor worst of anything.
+        ([0.93], [CONFIDENCE_MEDIUM]),
+        # Identical scores are a tie: no paper is more relevant than another.
+        ([0.93, 0.93, 0.93], [CONFIDENCE_MEDIUM] * 3),
     ],
 )
-def test_assign_confidence_bands(score, expected):
-    assert _assign_confidence(score) == expected
+def test_confidence_tiers_are_relative_to_the_result_set(scores, expected):
+    assert _assign_confidence_tiers(scores) == expected
+
+
+def test_a_narrow_score_band_still_produces_different_tiers():
+    """Gemini cosines sit in a tight band; absolute cut-offs called them all one tier."""
+    scores = [0.9377, 0.9344, 0.9331, 0.9315, 0.9299, 0.9274, 0.9191]
+    tiers = _assign_confidence_tiers(scores)
+    assert len(set(tiers)) == 3
+    assert tiers[0] == CONFIDENCE_HIGH
+    assert tiers[-1] == CONFIDENCE_LOW
+
+
+def test_no_score_band_can_make_the_whole_set_one_tier():
+    """Whatever the embedding model returns, the top and bottom differ."""
+    for scores in ([0.2, 0.15, 0.1], [0.99, 0.985, 0.98, 0.97], [0.75, 0.5, 0.25]):
+        tiers = _assign_confidence_tiers(scores)
+        assert tiers[0] == CONFIDENCE_HIGH
+        assert tiers[-1] == CONFIDENCE_LOW
 
 
 def test_build_reason_mentions_similarity_and_diversity():
     reason = _build_reason(0.9, 0.1, "en")
     assert reason.startswith("Matched because:")
-    assert "high semantic similarity" in reason
+    assert "0.90" in reason
     assert "unique source" in reason
     assert "non-English" not in reason
 
 
+def test_build_reason_is_relative_when_the_result_set_is_known():
+    strongest = _build_reason(0.99, 0.8, "en", percentile=1.0)
+    weakest = _build_reason(0.91, 0.8, "en", percentile=0.02)
+    assert "one of the strongest matches in this result set" in strongest
+    assert "top third" in strongest
+    assert "one of the weaker matches in this result set" in weakest
+    assert "bottom third" in weakest
+
+
 def test_build_reason_flags_a_non_english_source():
-    reason = _build_reason(0.3, 0.7, "Spanish")
-    assert "some topical overlap" in reason
+    reason = _build_reason(0.3, 0.7, "Spanish", percentile=0.1)
+    assert "one of the weaker matches" in reason
     assert "non-English (Spanish) source" in reason
 
 
@@ -241,12 +281,45 @@ def test_hybrid_ranker_attaches_transparency_fields(fixed_embeddings, monkeypatc
 
     assert titles(ranked) == ["A", "C", "B"]
     for paper in ranked:
-        assert paper["confidence"] == _assign_confidence(paper["semantic_score"])
-        assert paper["reason"].startswith("Matched because:")
+        assert paper["semantic_score"] == paper["similarity_score"]
         expected_final = round(
             0.5 * paper["semantic_score"] - (1 - 0.5) * paper["diversity_score"], 4
         )
         assert paper["final_score"] == expected_final
+
+
+def test_label_relevance_uses_the_whole_page(fixed_embeddings, monkeypatch):
+    fixed_embeddings()
+    monkeypatch.setattr(ranking_service.settings, "DEBUG_RANKING", True)
+
+    page = label_relevance(HybridRanker().rank("query", make_papers(), lambda_param=0.5))
+
+    # MMR order is A (best match), C (weak, but unlike A), B (near-duplicate of A).
+    tiers = {p["title"]: p["confidence"] for p in page}
+    assert tiers == {"A": CONFIDENCE_HIGH, "C": CONFIDENCE_LOW, "B": CONFIDENCE_MEDIUM}
+    for paper in page:
+        assert paper["reason"].startswith("Matched because:")
+        assert any(
+            phrase in paper["reason"]
+            for phrase in ("this result set", "middle-of-the-set match")
+        )
+
+
+def test_label_relevance_leaves_an_unranked_page_unlabelled():
+    """No scores means the ranker never ran; a tier would be a made-up claim."""
+    page = [{"title": "A"}, {"title": "B"}]
+    assert label_relevance(page) == [{"title": "A"}, {"title": "B"}]
+
+
+def test_label_relevance_does_not_make_every_card_the_same():
+    page = [
+        {"title": f"paper {i}", "semantic_score": 0.94 - i * 0.001, "diversity_score": 0.8}
+        for i in range(10)
+    ]
+    label_relevance(page)
+    assert len({p["confidence"] for p in page}) == 3
+    assert page[0]["confidence"] == CONFIDENCE_HIGH
+    assert page[-1]["confidence"] == CONFIDENCE_LOW
 
 
 def test_hybrid_ranker_hides_transparency_fields_when_debug_is_off(fixed_embeddings, monkeypatch):
