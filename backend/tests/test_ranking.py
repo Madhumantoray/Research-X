@@ -136,14 +136,26 @@ def test_input_papers_are_not_mutated():
     assert all("mmr_rank" not in p for p in papers)
 
 
-def test_papers_are_returned_unchanged_when_embeddings_are_unavailable(monkeypatch):
+def test_papers_are_returned_unchanged_when_no_vectors_are_available(monkeypatch):
     monkeypatch.setattr(ranking_service.embedding_service, "encode_query", lambda q: None)
     monkeypatch.setattr(ranking_service.embedding_service, "encode", lambda texts: None)
+    monkeypatch.setattr(ranking_service.embedding_service, "_tfidf", lambda texts: None)
 
     papers = make_papers()
     ranked = DiversityRanker().rank("query", papers)
     assert ranked == papers
     assert all("mmr_rank" not in p for p in ranked)
+
+
+def test_local_vectors_rank_when_the_embedding_api_is_unavailable(monkeypatch):
+    """Gemini down is not ranking down: the local TF-IDF space still scores and orders."""
+    pytest.importorskip("sklearn")
+    monkeypatch.setattr(ranking_service.embedding_service, "encode_query", lambda q: None)
+    monkeypatch.setattr(ranking_service.embedding_service, "encode", lambda texts: None)
+
+    ranked = HybridRanker().rank("paper a", make_papers(), lambda_param=0.65)
+    assert all(p.get("vector_method") == "tfidf-local" for p in ranked)
+    assert all("similarity_score" in p for p in ranked)
 
 
 def test_embeddings_are_used_when_not_supplied(fixed_embeddings):
@@ -189,9 +201,10 @@ def test_semantic_ranker_returns_empty_for_no_papers():
     assert SemanticRanker().rank("query", []) == []
 
 
-def test_semantic_ranker_scores_zero_when_embeddings_are_unavailable(monkeypatch):
+def test_semantic_ranker_scores_zero_when_no_vectors_are_available(monkeypatch):
     monkeypatch.setattr(ranking_service.embedding_service, "encode_query", lambda q: None)
     monkeypatch.setattr(ranking_service.embedding_service, "encode", lambda texts: None)
+    monkeypatch.setattr(ranking_service.embedding_service, "_tfidf", lambda texts: None)
 
     ranked = SemanticRanker().rank("query", make_papers())
     assert titles(ranked) == ["A", "B", "C"]
