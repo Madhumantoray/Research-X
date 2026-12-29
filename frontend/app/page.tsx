@@ -7,7 +7,7 @@ import EmptyState from "@/components/EmptyState";
 import SkeletonLoader from "@/components/SkeletonLoader";
 import InsightsPanel, { type InsightsData } from "@/components/InsightsPanel";
 import ReaderModal from "@/components/ReaderModal";
-import { searchPapers, fetchInsights } from "@/lib/api";
+import { searchPapers } from "@/lib/api";
 import { Paper } from "@/types/paper";
 
 // ── HMDR Lambda Slider ────────────────────────────────────────────────────────
@@ -57,7 +57,6 @@ function RankingWeightSlider({
 
 export default function Home() {
   const [papers, setPapers] = useState<Paper[]>([]);
-  const [insights, setInsights] = useState<InsightsData | null>(null);
   const [loading, setLoading] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -85,13 +84,8 @@ export default function Home() {
     setSelectedLanguage(null);
 
     try {
-      const [searchResults, insightsData] = await Promise.all([
-        searchPapers(query, language, 0, 50, lambdaParam),
-        fetchInsights(query).catch(() => null),
-      ]);
-
+      const searchResults = await searchPapers(query, language, 0, 50, lambdaParam);
       setPapers(searchResults);
-      setInsights(insightsData);
     } catch (err) {
       console.error(err);
       setError("Unable to fetch results right now. Please try again.");
@@ -148,6 +142,28 @@ export default function Home() {
     () => Array.from(new Set(papers.map((p) => p.cluster_label).filter(Boolean))),
     [papers]
   );
+
+  // The insights panel is derived from the results already on screen. It used to
+  // fire a second full search (/api/data/insights) on every query, which doubled
+  // the load on the backend for data the page already had.
+  const insights = useMemo<InsightsData | null>(() => {
+    if (papers.length === 0) return null;
+    const total = papers.length;
+    const topLanguages = languageStats.slice(0, 3).map((l) => l.name);
+    const underrepresented = languageStats
+      .filter((l) => l.value / total < 0.05)
+      .map((l) => l.name);
+    const topics = (uniqueTopics as string[]).slice(0, 3);
+    const parts = [`${total} papers`];
+    if (topLanguages.length) parts.push(`mostly in ${topLanguages.slice(0, 2).join(", ")}`);
+    if (topics.length) parts.push(`led by ${topics.slice(0, 2).join(", ")}`);
+    return {
+      top_languages: topLanguages,
+      underrepresented_languages: underrepresented,
+      dominant_topics: topics,
+      insight_summary: `Results for "${lastQuery}": ${parts.join(", ")}.`,
+    };
+  }, [papers, languageStats, uniqueTopics, lastQuery]);
 
   return (
     <main className="min-h-screen bg-gray-50 pb-20">
