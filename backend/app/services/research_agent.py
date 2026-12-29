@@ -14,9 +14,21 @@ from app.services.gemini_client import generate_text
 
 logger = logging.getLogger(__name__)
 
-# Results requested per language per source. Ten languages x two sources stays
-# well inside both APIs' rate limits and keeps one search to a few seconds.
-PER_LANGUAGE_RESULTS = 20
+# Results requested per language per source. Ten languages x three sources at
+# this size keeps one search to a few seconds of network time and bounds how
+# many candidates the ranker and the clusterer have to vectorise.
+PER_LANGUAGE_RESULTS = 10
+
+# Hard ceiling on the candidates that go through ranking. MMR is O(n^2) and the
+# whole set is embedded, so an unbounded set is unbounded latency; the first 120
+# interleaved candidates already carry every language.
+MAX_RANK_CANDIDATES = 120
+
+# Wall-clock ceilings per stage. Every one of these used to be unbounded, which
+# is how a single search could hold a worker for minutes.
+QUERY_BUDGET_SECONDS = 15.0
+SEARCH_BUDGET_SECONDS = 25.0
+TRANSLATE_BUDGET_SECONDS = 20.0
 
 
 class ResearchAgent:
@@ -215,6 +227,7 @@ Text:
         limit: int = 20,
         use_ranking: bool = True,
         lambda_param: float = 0.65,
+        translate: bool = True,
     ) -> list:
         """
         Comprehensive global search pipeline:
@@ -229,20 +242,44 @@ Text:
         6. Translate the requested page to user language (Gemini batch)
         7. [ML] TopicClusterer — KMeans on embeddings + LLM labels
         8. [ML] Keyword extraction — TF-IDF (local)
+
+        Every stage has a wall-clock ceiling and the CPU-bound ones run in a
+        worker thread, so a slow source, a throttled embedding quota or a stalled
+        model costs that stage its result instead of costing the request its
+        response. `translate=False` skips step 6 for callers that only need the
+        aggregate view (the insights endpoint).
         """
         # Step 1: Generate multilingual queries
         logger.info(f"Generating multilingual queries for: {query}")
-        queries_map = await self.generate_multilingual_queries(query)
+        try:
+            queries_map = await asyncio.wait_for(
+                self.generate_multilingual_queries(query), timeout=QUERY_BUDGET_SECONDS
+            )
+        except asyncio.TimeoutError:
+            logger.warning(
+                "Query expansion exceeded %.0fs — searching English only", QUERY_BUDGET_SECONDS
+            )
+            queries_map = {"English": query}
         logger.info(f"Queries generated: {list(queries_map.keys())}")
 
         # Step 2: Parallel academic searches (arXiv + Semantic Scholar)
         async def run_lang_search(lang, q):
             try:
-                results = await academic_search.search(q, limit=PER_LANGUAGE_RESULTS)
+                results = await asyncio.wait_for(
+                    academic_search.search(q, limit=PER_LANGUAGE_RESULTS),
+                    timeout=SEARCH_BUDGET_SECONDS,
+                )
                 for r in results:
                     r['source_language'] = lang
                 logger.info("Search for %s returned %d papers", lang, len(results))
                 return results
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "Search for %s exceeded %.0fs — continuing without it",
+                    lang,
+                    SEARCH_BUDGET_SECONDS,
+                )
+                return []
             except Exception as e:
                 logger.error(f"Search failed for {lang}: {e}")
                 return []
@@ -273,14 +310,20 @@ Text:
         if use_ranking:
             try:
                 from app.services.ranking_service import hybrid_ranker
+                candidates = unique_results[:MAX_RANK_CANDIDATES]
                 logger.info(
-                    "Running HMDR (Hybrid Multilingual Diversity-Aware Ranking) over %d candidates | lambda=%.2f",
+                    "Running HMDR (Hybrid Multilingual Diversity-Aware Ranking) over %d of %d candidates | lambda=%.2f",
+                    len(candidates),
                     len(unique_results),
                     lambda_param
                 )
-                ranked_results = hybrid_ranker.rank(
+                # Vectorising and MMR are CPU-bound and the embedding call is
+                # blocking, so they run in a worker thread: the event loop stays
+                # free to answer every other request while this one ranks.
+                ranked_results = await asyncio.to_thread(
+                    hybrid_ranker.rank,
                     query=query,
-                    papers=unique_results,
+                    papers=candidates,
                     lambda_param=lambda_param,
                 )
                 logger.info("HMDR ranking complete.")
@@ -293,14 +336,26 @@ Text:
         page = ranked_results[offset: offset + limit]
 
         # Step 6: Translate the requested page to user language
-        translated = await self.translate_results(page, user_language)
+        translated = page
+        if translate:
+            try:
+                translated = await asyncio.wait_for(
+                    self.translate_results(page, user_language),
+                    timeout=TRANSLATE_BUDGET_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "Translation exceeded %.0fs — returning the page untranslated",
+                    TRANSLATE_BUDGET_SECONDS,
+                )
+                translated = page
 
         # Step 7: ML — Topic Clustering
         if translated:
             try:
                 from app.services.clustering_service import topic_clusterer
                 logger.info("Running topic clustering...")
-                translated = topic_clusterer.cluster(translated)
+                translated = await asyncio.to_thread(topic_clusterer.cluster, translated)
                 logger.info("Clustering complete.")
             except Exception as e:
                 logger.error(f"Clustering failed (non-fatal): {e}", exc_info=True)

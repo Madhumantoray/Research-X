@@ -13,6 +13,8 @@ differentiator from simple keyword-based systems.
 """
 
 import logging
+import time
+
 import numpy as np
 from typing import List, Dict, Any, Optional
 
@@ -88,10 +90,11 @@ class TopicClusterer:
 
         if paper_embeddings is None:
             texts = [f"{p.get('title', '')} {p.get('snippet', '')}" for p in papers]
-            paper_embeddings = embedding_service.encode(texts)
+            paper_embeddings, method = embedding_service.vectors(texts)
+            logger.info("Clustering vectors: %s for %d papers", method, len(papers))
 
         if paper_embeddings is None:
-            logger.warning("Embeddings unavailable — skipping clustering")
+            logger.warning("No vectors available — skipping clustering")
             for p in papers:
                 p["cluster_id"] = 0
                 p["cluster_label"] = "General"
@@ -144,6 +147,12 @@ class TopicClusterer:
                 p["cluster_color"] = CLUSTER_COLORS[0]
             return papers
 
+    # Labelling is decoration on top of the clustering, so it gets a small slice
+    # of the request: at most this many Gemini calls, inside this many seconds,
+    # and the remaining clusters keep their TF-IDF label.
+    LABEL_LLM_CALLS = 4
+    LABEL_LLM_BUDGET_SECONDS = 8.0
+
     def _generate_cluster_labels(
         self,
         papers: List[Dict[str, Any]],
@@ -166,6 +175,8 @@ class TopicClusterer:
                 cluster_docs[cid].append(text)
 
             cluster_label_map: Dict[int, str] = {}
+            llm_calls = 0
+            label_deadline = time.monotonic() + self.LABEL_LLM_BUDGET_SECONDS
             for cid, docs in cluster_docs.items():
                 if not docs:
                     cluster_label_map[cid] = f"Topic {cid + 1}"
@@ -185,8 +196,11 @@ class TopicClusterer:
                     keywords = [feature_names[j] for j in top_indices if scores[j] > 0]
 
                     if keywords:
-                        # Attempt LLM label generation
-                        llm_label = _gemini_generate_label(keywords[:5])
+                        # Attempt LLM label generation while the budget lasts
+                        llm_label = None
+                        if llm_calls < self.LABEL_LLM_CALLS and time.monotonic() < label_deadline:
+                            llm_calls += 1
+                            llm_label = _gemini_generate_label(keywords[:5])
                         if llm_label:
                             logger.info(f"Cluster {cid}: LLM label='{llm_label}' (keywords={keywords[:3]})")
                             cluster_label_map[cid] = llm_label

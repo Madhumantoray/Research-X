@@ -14,6 +14,13 @@ Key ML Transparency features (DEBUG_RANKING=True):
                       result set the reader is looking at (see label_relevance)
   - reason          : Explainable AI sentence explaining the match
 
+Vectors come from Gemini embeddings when the embedding API answers, and from a
+local TF-IDF space fitted on the same candidates when it does not (see
+embedding_service). Both give a cosine similarity, so the ranker, the MMR
+penalty and the tiers are the same computation either way; the papers carry the
+method used in `vector_method` so a result set never claims a measurement it
+did not make.
+
 The confidence tier is assigned per page, not per score. A fixed cut-off cannot
 work here: raw scores depend on the embedding model and on how the search
 engines phrased their titles, so the same threshold labels a whole result set
@@ -143,13 +150,10 @@ class SemanticRanker:
         if not papers:
             return papers
 
-        if query_embedding is None:
-            query_embedding = embedding_service.encode_query(query)
-        if paper_embeddings is None:
-            texts = [
-                f"{p.get('title', '')} {p.get('snippet', '')}" for p in papers
-            ]
-            paper_embeddings = embedding_service.encode(texts)
+        texts = [f"{p.get('title', '')} {p.get('snippet', '')}" for p in papers]
+        method = "provided"
+        if query_embedding is None or paper_embeddings is None:
+            query_embedding, paper_embeddings, method = embedding_service.encode_pair(query, texts)
 
         if query_embedding is None or paper_embeddings is None:
             logger.warning("Embeddings unavailable — returning unranked results")
@@ -162,6 +166,7 @@ class SemanticRanker:
         for i, paper in enumerate(papers):
             paper["similarity_score"] = round(float(scores[i]), 4)
             paper["embedding_index"] = i
+            paper["vector_method"] = method
 
         return sorted(papers, key=lambda p: p["similarity_score"], reverse=True)
 
@@ -192,13 +197,10 @@ class DiversityRanker:
 
         n = len(papers)
 
-        if query_embedding is None:
-            query_embedding = embedding_service.encode_query(query)
-        if paper_embeddings is None:
-            texts = [
-                f"{p.get('title', '')} {p.get('snippet', '')}" for p in papers
-            ]
-            paper_embeddings = embedding_service.encode(texts)
+        texts = [f"{p.get('title', '')} {p.get('snippet', '')}" for p in papers]
+        method = "provided"
+        if query_embedding is None or paper_embeddings is None:
+            query_embedding, paper_embeddings, method = embedding_service.encode_pair(query, texts)
 
         if query_embedding is None or paper_embeddings is None:
             logger.warning("Embeddings unavailable — returning unranked results")
@@ -243,6 +245,7 @@ class DiversityRanker:
             p["mmr_rank"] = rank_pos + 1
             p["similarity_score"] = round(float(relevance_scores[idx]), 4)
             p["_diversity_penalty"] = round(float(diversity_penalties[idx]), 4)
+            p["vector_method"] = method
             ranked.append(p)
 
         return ranked
@@ -286,10 +289,13 @@ class HybridRanker:
 
         logger.info(f"HybridRanker: ranking {len(papers)} papers for query='{query[:50]}'")
 
-        # Compute embeddings once for efficiency
-        query_emb = embedding_service.encode_query(query)
+        # One vector space for the query and the documents: Gemini embeddings
+        # when the API answers, local TF-IDF vectors when it does not.
         texts = [f"{p.get('title', '')} {p.get('snippet', '')}" for p in papers]
-        paper_embs = embedding_service.encode(texts)
+        query_emb, paper_embs, method = embedding_service.encode_pair(query, texts)
+        logger.info(
+            "Ranking vectors: %s | %d candidates | lambda=%.2f", method, len(papers), lambda_param
+        )
 
         ranked = self.diversity_ranker.rank(
             query=query,
@@ -308,6 +314,7 @@ class HybridRanker:
             if "similarity_score" not in paper:
                 continue
             scored += 1
+            paper["vector_method"] = method
             semantic = paper["similarity_score"]
             diversity_penalty = paper.get("_diversity_penalty", 0.0)
             final = round(lambda_param * semantic - (1 - lambda_param) * diversity_penalty, 4)
@@ -329,8 +336,8 @@ class HybridRanker:
 
         if scored == 0:
             logger.warning(
-                "HybridRanker: embeddings unavailable — %d candidates left in search-engine order, "
-                "no semantic scores and no relevance tiers",
+                "HybridRanker: no vectors available — %d candidates left in search-engine order, "
+                "no similarity scores and no relevance tiers",
                 len(ranked),
             )
 
