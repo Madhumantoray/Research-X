@@ -1,5 +1,5 @@
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import List, Optional
 import logging
 
@@ -7,12 +7,25 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+# The search box holds a query, not a document, and the pipeline turns whatever
+# arrives here into prompts for the LLM and the embedding model. Bounding it at
+# the edge keeps one pasted paper (or one runaway script) from becoming a large
+# bill and a long request.
+MAX_QUERY_CHARS = 400
+
 class SearchRequest(BaseModel):
-    query: str
-    preferred_language: str = "en"
-    limit: int = 10
-    offset: int = 0
-    lambda_param: float = 0.65  # HMDR weight: 1.0 = pure relevance, 0.0 = pure diversity
+    query: str = Field(min_length=1, max_length=MAX_QUERY_CHARS)
+    preferred_language: str = Field(default="en", max_length=50)
+    # A page of results is at most 50 papers. The ranker never holds more than
+    # MAX_RANK_CANDIDATES candidates, so a bigger limit would only be truncated.
+    limit: int = Field(default=10, ge=1, le=50)
+    # offset is a position in that bounded candidate list, not an unbounded index.
+    offset: int = Field(default=0, ge=0, le=1000)
+    # HMDR weight: 1.0 = pure relevance, 0.0 = pure diversity. Outside [0, 1] the
+    # MMR formula stops being the balance it documents: lambda > 1 makes the
+    # diversity term grow with relevance, and a negative lambda rewards
+    # similarity to the papers already picked.
+    lambda_param: float = Field(default=0.65, ge=0.0, le=1.0)
 
 class RankingDebugInfo(BaseModel):
     semantic_score: Optional[float] = None
