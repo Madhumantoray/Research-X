@@ -1,10 +1,11 @@
 from fastapi import APIRouter
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from collections import Counter
 import asyncio
 import logging
 
 from app.core.config import settings
+from app.routers.search import MAX_QUERY_CHARS
 from app.services.research_agent import research_agent
 from app.services.gemini_client import generate_text
 
@@ -19,10 +20,15 @@ SUMMARY_TIMEOUT_SECONDS = 10.0
 
 
 class InsightRequest(BaseModel):
-    query: str
+    # The same ceiling the search endpoint applies. This route puts the query
+    # into an academic search and into an LLM prompt, so an unbounded one costs
+    # the same bill and the same long request as an unbounded search.
+    query: str = Field(min_length=1, max_length=MAX_QUERY_CHARS)
 
 class SuggestRequest(BaseModel):
-    query: str
+    # Also a prompt input, and an empty query asks the model to suggest related
+    # queries for nothing.
+    query: str = Field(min_length=1, max_length=MAX_QUERY_CHARS)
 
 
 def _fallback_summary(query: str, results: list, top_languages: list, dominant_topics: list) -> str:
